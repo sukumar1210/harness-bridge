@@ -6,20 +6,16 @@ Harness Bridge provides a unified Docker container designed to run seamlessly bo
 
 ## 1. Quick Start
 
-### Run via Docker Hub (No Source Code Needed)
+### Run via Docker Hub (Central Broker — Zero Host Volume Mounts)
 ```bash
 docker run -d \
   --name harness-bridge \
   --restart unless-stopped \
   -p 8000:8000 \
-  -v "$PWD":/workspace \
-  -v ~/.local/bin/agy:/usr/local/bin/agy:ro \
-  -v ~/.gemini:/home/bridge/.gemini \
   -v harness-bridge-data:/home/bridge/.harness-bridge \
-  -e ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}" \
   sukumar1210/harness-bridge:latest
 ```
-*Note: Mount `~/.local/bin/agy` and `~/.gemini` if you use Antigravity CLI (`agy`). The embedded worker inside the container auto-detects both harnesses and executes turns directly in Docker.*
+*Note: The Docker container acts as a 100% portable, decoupled Central Broker without touching host filesystems. Execution happens via native workers (`harness-bridge worker run` or `harness-bridge worker service install`) running on your execution machines.*
 
 ### Build from Source
 ```bash

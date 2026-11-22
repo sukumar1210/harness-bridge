@@ -5,33 +5,142 @@
 [![Discussions](https://img.shields.io/badge/Discussions-Join%20Roadmap%20Poll-purple.svg)](https://github.com/sukumar1210/harness-bridge/discussions/16)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 
-**Harness Bridge** is a lightweight, harness-agnostic inter-agent proxy and Model Context Protocol (MCP) server for AI coding agents. It enables CLI-based harnesses (such as **Claude Code** and **Antigravity CLI**) to interoperate seamlessly, dispatching tasks, executing code in isolated sandboxes, and collaborating across distinct subscription accounts.
+**Harness Bridge** is a lightweight, harness-agnostic inter-agent proxy and Model Context Protocol (MCP) server for AI coding agents. It enables CLI-based harnesses (such as **Claude Code** and **Antigravity CLI**) to interoperate seamlessly, dispatching tasks, executing code in isolated sandboxes, and collaborating across distinct machines and subscription accounts.
 
+---
+
+## Harness Bridge — Proposed Final Architecture
+
+**One central broker. Local MCP adapters for agents. Lightweight native workers for execution.**
+
+*Recommended Architecture • Distributed-Ready*
+
+```mermaid
+flowchart TD
+    subgraph MachineA["Machine A — Orchestrator"]
+        ClaudeA["Claude Code CLI"]
+        MCPAdapterA["Local MCP Adapter\n(harness-bridge adapter)"]
+        ClaudeA -->|"MCP over stdio"| MCPAdapterA
+    end
+
+    subgraph CentralBroker["Central Infrastructure — Docker (Zero Host Mounts)"]
+        MCPServer["MCP Server\n(/sse · /mcp)"]
+        RelayBus["Relay Bus\n(SQLite WAL · Task Queue)"]
+        WorkerGW["Worker HTTP/SSE Gateway\n(/api/v1/workers/*)"]
+        Health["Health Probe\n(/health)"]
+
+        MCPServer <--> RelayBus
+        RelayBus <--> WorkerGW
+    end
+
+    subgraph MachineB["Machine B — Execution"]
+        WorkerB["Native Worker Runtime\n(harness-bridge worker run / service)"]
+        HarnessB["Antigravity CLI (agy)"]
+        StorageB["Local Filesystem & Auth\n(/srv/sources · /srv/data · ~/.gemini)"]
+
+        WorkerB -->|"Native subprocess"| HarnessB
+        HarnessB -->|"Direct access"| StorageB
+    end
+
+    subgraph MachineC["Machine C — Execution (Optional)"]
+        WorkerC["Native Worker Runtime\n(harness-bridge worker run / service)"]
+        HarnessC["Claude Code CLI / Other"]
+        WorkerC -->|"Native subprocess"| HarnessC
+    end
+
+    MCPAdapterA -->|"MCP over HTTP/SSE"| MCPServer
+    WorkerGW -->|"Server-Sent Events (Task Push)"| WorkerB
+    WorkerB -->|"HTTP POST (Acks / Results / Heartbeats)"| WorkerGW
+    WorkerGW -.->|"Server-Sent Events"| WorkerC
+    WorkerC -.->|"HTTP POST"| WorkerGW
 ```
-┌─────────────────────────────────────────────────────────────┐
-│ Orchestrator Harness (e.g., Claude Code, Antigravity, Codex)│
-└──────────────────────────────┬──────────────────────────────┘
-                               │ Stdio MCP Tool Calls
-                               ▼
-┌─────────────────────────────────────────────────────────────┐
-│                    Harness Bridge Core                      │
-│ ┌─────────────────────────────────────────────────────────┐ │
-│ │  MCP Stdio Server (JSON-RPC 2.0 strictly on stdout)     │ │
-│ ├─────────────────────────────────────────────────────────┤ │
-│ │  Workspace Isolation Manager (Git Worktree / Inherit)   │ │
-│ ├─────────────────────────────────────────────────────────┤ │
-│ │  Session & Circuit Breaker Manager (Hop limits, timeouts│ │
-│ ├─────────────────────────────────────────────────────────┤ │
-│ │  Harness Drivers: ClaudeCodeDriver & AntigravityDriver  │ │
-│ └─────────────────────────────────────────────────────────┘ │
-└──────────────┬──────────────────────────────┬───────────────┘
-               │ Async Headless Subprocess    │ Async Headless Subprocess
-               ▼                              ▼
-┌──────────────────────────────┐ ┌─────────────────────────────┐
-│ Worker Harness: Antigravity  │ │ Worker Harness: Claude Code │
-│ (worktree: .worktrees/<id>)  │ │ (worktree: .worktrees/<id>) │
-└──────────────────────────────┘ └─────────────────────────────┘
+
+### 1. Component Responsibilities
+
+| Component | Runs Where | Responsibility |
+| --- | --- | --- |
+| **MCP Adapter** | Agent machine | Exposes broker tools to local AI agents over stdio |
+| **MCP Server** | Central Docker Broker | Exposes standard MCP tools over SSE and streamable HTTP (`/sse`, `/mcp`) |
+| **Relay Bus** | Central Docker Broker | Manages task queue, leases, sessions, and state machines |
+| **Worker Gateway** | Central Docker Broker | Real-time SSE task delivery (`/api/v1/workers/events`) and HTTP result ingestion |
+| **Native Worker** | Execution machine | Connects outward via SSE; executes tasks with local tools |
+| **Harness CLI** | Execution machine | Runs `agy`, `claude`, etc. natively on the host |
+
+### 2. Communication Protocols
+
+| Connection | Protocol | Characteristics |
+| --- | --- | --- |
+| **Claude / Agent → MCP Adapter** | MCP over `stdio` | Standard MCP JSON-RPC protocol; agent sees zero network complexity |
+| **MCP Adapter → Broker** | MCP over HTTP/SSE | Remote tool routing over network |
+| **Broker → Worker** | Server-Sent Events (SSE) | Event-driven push; worker holds open connection at 0% idle CPU |
+| **Worker → Broker** | HTTP POST | Task acknowledgements, progress heartbeats, and result payloads |
+| **Worker → Harness CLI** | Native subprocess execution | Direct host execution with access to local files, tools, and auth |
+
+> **Note:** The worker never needs to speak MCP. Agents communicate through MCP; machines communicate through the relay protocol; execution happens locally.
+
+### 3. Installation Experience
+
+#### Central Broker
+Run the decoupled broker with zero host volume mounts:
+```bash
+./install.sh --docker
+# or manually via Docker:
+docker run -d \
+  --name harness-bridge \
+  --restart unless-stopped \
+  -p 8000:8000 \
+  -v harness-bridge-data:/home/bridge/.harness-bridge \
+  sukumar1210/harness-bridge:latest
 ```
+
+#### Orchestrator Machine (Local Agent MCP Setup)
+```bash
+harness-bridge setup --force
+```
+
+#### Execution Machine — Foreground
+```bash
+harness-bridge worker run --server http://<broker-ip>:8000
+```
+
+#### Execution Machine — Persistent OS Service (Optional)
+Install and manage as a native user service (`systemd --user` on Linux, `launchd` on macOS):
+```bash
+# Install and auto-start user service
+harness-bridge worker service install --server http://<broker-ip>:8000
+
+# Service lifecycle commands
+harness-bridge worker service status
+harness-bridge worker service stop
+harness-bridge worker service start
+harness-bridge worker service restart
+harness-bridge worker service uninstall
+```
+
+### 4. Architectural Invariants
+
+- **01: No Docker host mounts**: The broker never accesses execution-machine filesystems. It remains 100% portable and decoupled from host directories, disk structures, and UIDs.
+- **02: No mandatory OS services**: Workers can run interactively in the foreground (`harness-bridge worker run`) or as managed user services (`harness-bridge worker service install`).
+- **03: No agent polling**: SSE event-driven task push eliminates polling latency, CPU waste, and agent context exhaustion.
+- **04: No unnecessary MCP servers**: Only agent-facing machines require MCP adapters. Execution machines only run the lightweight native worker daemon.
+- **05: Native execution**: Workers have direct access to local host tools, CLIs, local repositories (`/srv/sources`), datasets (`/srv/data`), and user credentials (`~/.gemini`).
+- **06: Independent scaling**: Scale execution machines horizontally without modifying the broker.
+
+### 5. Implementation Details
+
+- **Worker Authentication & Identity**: Automatic hardware- and PID-derived machine identity (`worker_id`) with optional bearer tokens (`HARNESS_BRIDGE_TOKEN`).
+- **Sliding Leases & Heartbeats**: 45-second sliding task leases with automatic heartbeats, reconnection recovery, and graceful re-queuing on worker disconnection.
+- **Task Acknowledgement & Idempotence**: Explicit task state machine transitions (`pending` → `leased` → `acknowledged` → `running` → `completed` / `failed`).
+- **Durable State**: SQLite WAL-backed relay bus retains task status and lease records across network interruptions and container restarts.
+- **Zero Exposed Host Credentials**: Host credentials and OAuth tokens remain strictly local on the execution machine.
+
+### Final Design Decision: 1 Broker + N Adapters + N Native Workers
+
+* **1 Central Broker**: Handles state, queueing, and MCP routing with zero host mounts.
+* **N MCP Adapters**: Provides stdio MCP interfaces to local AI agents.
+* **N Native Workers**: Executes tasks natively with local tools and credentials.
+
+---
 
 ---
 
@@ -70,25 +179,24 @@ irm https://raw.githubusercontent.com/sukumar1210/harness-bridge/main/install.ps
 
 If you prefer installing manually without running scripts:
 
-#### Option 1: Docker (Standalone Daemon - Zero Python on Host)
-Pull and run the pre-built multi-architecture container from Docker Hub. Mount `agy` and `.gemini` if you use Antigravity CLI, or pass `ANTHROPIC_API_KEY` if you use Claude Code:
+#### Option 1: Docker (Central Broker — Zero Host Volume Mounts)
+Pull and run the pre-built multi-architecture broker container from Docker Hub with zero host mounts:
 ```bash
 docker run -d \
   --name harness-bridge \
   --restart unless-stopped \
   -p 8000:8000 \
-  -v "$PWD":/workspace \
-  -v ~/.local/bin/agy:/usr/local/bin/agy:ro \
-  -v ~/.gemini:/home/bridge/.gemini \
   -v harness-bridge-data:/home/bridge/.harness-bridge \
-  -e ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}" \
   sukumar1210/harness-bridge:latest
 
-# Connect your agent harnesses
+# Connect your agent harnesses to the broker
 claude mcp add --transport sse -s user harness-bridge http://localhost:8000/sse
 agy mcp add harness-bridge http://localhost:8000/sse
+
+# Start the native worker on your execution machine to run tasks
+harness-bridge worker run --server http://localhost:8000
 ```
-*The embedded worker inside Docker auto-detects installed harnesses and handles task execution entirely inside the container. No host worker or Python virtualenv required.*
+*The central broker manages task leases, state, and queues without mounting host filesystems. Native workers connect outward via SSE and execute tasks with local tools.*
 
 > See the [Docker Guide](docs/docker.md) for custom port mappings, Docker Compose, and production deployment options.
 
@@ -240,6 +348,18 @@ harness-bridge run --target agy "Inspect README.md and explain the architecture"
 
 # Start the MCP server manually
 harness-bridge serve
+
+# Start native worker daemon in foreground
+harness-bridge worker run --server http://localhost:8000
+
+# Install and manage persistent background worker service (systemd/launchd)
+harness-bridge worker service install --server http://localhost:8000
+harness-bridge worker service status
+harness-bridge worker service stop
+harness-bridge worker service start
+
+# Run local MCP adapter proxying stdio to remote broker over SSE
+harness-bridge adapter --server http://localhost:8000
 ```
 
 ---

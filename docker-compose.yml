@@ -15,13 +15,8 @@ services:
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
     volumes:
-      # Mount current repository for agent inspection and worktree sandboxing
-      - .:/workspace
-      # Persist session journals across container restarts
+      # Persist session journals, relay bus WAL and task state across container restarts (Zero host mounts)
       - harness-bridge-data:/home/bridge/.harness-bridge
-      # Optional: Mount host CLI tools (e.g. agy) and user credentials for direct in-container execution
-      - ${HOME}/.local/bin/agy:/usr/local/bin/agy:ro
-      - ${HOME}/.gemini:/home/bridge/.gemini
     command: ["serve", "--transport", "unified", "--host", "0.0.0.0", "--port", "8000"]
 
 volumes:

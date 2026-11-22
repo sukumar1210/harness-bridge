@@ -175,17 +175,7 @@ if [ "$MODE" = "docker" ]; then
         fi
     fi
 
-    echo "[2/3] Starting persistent background container..."
-    WORKSPACE_MOUNT="${HARNESS_BRIDGE_WORKSPACE:-$PWD}"
-    
-    EXTRA_MOUNTS=()
-    if [ -f "$HOME/.local/bin/agy" ]; then
-        EXTRA_MOUNTS+=("-v" "$HOME/.local/bin/agy:/usr/local/bin/agy:ro")
-    fi
-    if [ -d "$HOME/.gemini" ]; then
-        EXTRA_MOUNTS+=("-v" "$HOME/.gemini:/home/bridge/.gemini")
-    fi
-
+    echo "[2/3] Starting persistent broker container (Zero host mounts)..."
     # Clean up existing container if stopped or conflicting
     if docker ps -q -f name=^/harness-bridge$ | grep -q .; then
         echo "  Container 'harness-bridge' is already running."
@@ -196,9 +186,7 @@ if [ "$MODE" = "docker" ]; then
             --name harness-bridge \
             --restart unless-stopped \
             -p "${PORT}:8000" \
-            -v "$WORKSPACE_MOUNT:/workspace" \
             -v harness-bridge-data:/home/bridge/.harness-bridge \
-            "${EXTRA_MOUNTS[@]}" \
             "$LOCAL_TAG" \
             serve --transport unified --host 0.0.0.0 --port 8000
     else
@@ -206,9 +194,7 @@ if [ "$MODE" = "docker" ]; then
             --name harness-bridge \
             --restart unless-stopped \
             -p "${PORT}:8000" \
-            -v "$WORKSPACE_MOUNT:/workspace" \
             -v harness-bridge-data:/home/bridge/.harness-bridge \
-            "${EXTRA_MOUNTS[@]}" \
             "$LOCAL_TAG" \
             serve --transport unified --host 0.0.0.0 --port 8000
     fi
@@ -283,9 +269,14 @@ with open(p, 'w') as f: json.dump(data, f, indent=2)
 
     echo ""
     echo "============================================================"
-    echo "  Installation Complete! Harness Bridge Docker daemon is live."
+    echo "  Installation Complete! Central Harness Bridge Broker is live."
     echo "  Container : harness-bridge (docker ps)"
     echo "  Endpoint  : $SSE_URL"
+    echo "  Broker Invariant: Zero host volume mounts (decoupled & portable)."
+    echo ""
+    echo "  To execute tasks on this machine, start the native worker:"
+    echo "    Foreground : harness-bridge worker run --server http://localhost:${PORT}"
+    echo "    OS Service : harness-bridge worker service install --server http://localhost:${PORT}"
     echo "============================================================"
     exit 0
 fi
