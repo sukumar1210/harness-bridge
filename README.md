@@ -70,21 +70,26 @@ irm https://raw.githubusercontent.com/sukumar1210/harness-bridge/main/install.ps
 
 If you prefer installing manually without running scripts:
 
-#### Option 1: Docker (Persistent Daemon)
-Pull and run the pre-built multi-architecture container from Docker Hub:
+#### Option 1: Docker (Standalone Daemon - Zero Python on Host)
+Pull and run the pre-built multi-architecture container from Docker Hub. Mount `agy` and `.gemini` if you use Antigravity CLI, or pass `ANTHROPIC_API_KEY` if you use Claude Code:
 ```bash
 docker run -d \
   --name harness-bridge \
   --restart unless-stopped \
   -p 8000:8000 \
   -v "$PWD":/workspace \
+  -v ~/.local/bin/agy:/usr/local/bin/agy:ro \
+  -v ~/.gemini:/home/bridge/.gemini \
   -v harness-bridge-data:/home/bridge/.harness-bridge \
+  -e ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}" \
   sukumar1210/harness-bridge:latest
 
 # Connect your agent harnesses
 claude mcp add --transport sse -s user harness-bridge http://localhost:8000/sse
 agy mcp add harness-bridge http://localhost:8000/sse
 ```
+*The embedded worker inside Docker auto-detects installed harnesses and handles task execution entirely inside the container. No host worker or Python virtualenv required.*
+
 > See the [Docker Guide](docs/docker.md) for custom port mappings, Docker Compose, and production deployment options.
 
 #### Option 2: Local Host CLI (`pip` / `venv`)

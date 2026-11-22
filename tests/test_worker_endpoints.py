@@ -140,6 +140,19 @@ async def test_task_fail_endpoint(app_and_bus):
     await bus.stop()
 
 
+@pytest.mark.asyncio
+async def test_health_endpoint(app_and_bus):
+    """Verify /health endpoint returns 200 and healthy status."""
+    app, bus = app_and_bus
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        resp = await client.get("/health")
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "healthy", "service": "harness-bridge"}
+    await bus.stop()
+
+
 def test_cli_worker_help():
     """Verify worker CLI subcommand help and option parsing."""
     import re

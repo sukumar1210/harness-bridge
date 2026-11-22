@@ -58,9 +58,9 @@ WORKDIR /workspace
 
 EXPOSE 8000
 
-# Periodic healthcheck verifies MCP server health and responsiveness on SSE endpoint
-HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD curl -fsS http://localhost:8000/sse || python3 -c "import harness_bridge" || exit 1
+# Periodic healthcheck verifies server health on /health endpoint
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+    CMD curl -fsS http://localhost:8000/health || exit 1
 
 # Default entrypoint runs smart auto-discovery entrypoint
 ENTRYPOINT ["/app/docker-entrypoint.sh"]

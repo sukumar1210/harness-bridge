@@ -13,9 +13,13 @@ docker run -d \
   --restart unless-stopped \
   -p 8000:8000 \
   -v "$PWD":/workspace \
+  -v ~/.local/bin/agy:/usr/local/bin/agy:ro \
+  -v ~/.gemini:/home/bridge/.gemini \
   -v harness-bridge-data:/home/bridge/.harness-bridge \
+  -e ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}" \
   sukumar1210/harness-bridge:latest
 ```
+*Note: Mount `~/.local/bin/agy` and `~/.gemini` if you use Antigravity CLI (`agy`). The embedded worker inside the container auto-detects both harnesses and executes turns directly in Docker.*
 
 ### Build from Source
 ```bash

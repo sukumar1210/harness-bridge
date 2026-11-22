@@ -178,6 +178,14 @@ if [ "$MODE" = "docker" ]; then
     echo "[2/3] Starting persistent background container..."
     WORKSPACE_MOUNT="${HARNESS_BRIDGE_WORKSPACE:-$PWD}"
     
+    EXTRA_MOUNTS=()
+    if [ -f "$HOME/.local/bin/agy" ]; then
+        EXTRA_MOUNTS+=("-v" "$HOME/.local/bin/agy:/usr/local/bin/agy:ro")
+    fi
+    if [ -d "$HOME/.gemini" ]; then
+        EXTRA_MOUNTS+=("-v" "$HOME/.gemini:/home/bridge/.gemini")
+    fi
+
     # Clean up existing container if stopped or conflicting
     if docker ps -q -f name=^/harness-bridge$ | grep -q .; then
         echo "  Container 'harness-bridge' is already running."
@@ -190,6 +198,7 @@ if [ "$MODE" = "docker" ]; then
             -p "${PORT}:8000" \
             -v "$WORKSPACE_MOUNT:/workspace" \
             -v harness-bridge-data:/home/bridge/.harness-bridge \
+            "${EXTRA_MOUNTS[@]}" \
             "$LOCAL_TAG" \
             serve --transport unified --host 0.0.0.0 --port 8000
     else
@@ -199,6 +208,7 @@ if [ "$MODE" = "docker" ]; then
             -p "${PORT}:8000" \
             -v "$WORKSPACE_MOUNT:/workspace" \
             -v harness-bridge-data:/home/bridge/.harness-bridge \
+            "${EXTRA_MOUNTS[@]}" \
             "$LOCAL_TAG" \
             serve --transport unified --host 0.0.0.0 --port 8000
     fi
@@ -207,7 +217,8 @@ if [ "$MODE" = "docker" ]; then
     SSE_URL="http://localhost:${PORT}/sse"
     HEALTHY=false
     for i in {1..15}; do
-        if curl -s -f -o /dev/null -m 2 "$SSE_URL" 2>/dev/null || \
+        if curl -s -f -o /dev/null -m 2 "http://localhost:${PORT}/health" 2>/dev/null || \
+           curl -s -f -o /dev/null -m 2 "$SSE_URL" 2>/dev/null || \
            curl -s -f -o /dev/null -m 2 "http://localhost:${PORT}/mcp" 2>/dev/null; then
             HEALTHY=true
             break

@@ -163,7 +163,11 @@ def create_worker_routes(relay_bus: RelayBus) -> list[Route]:
         ok = relay_bus.fail_task(task_id, worker_id, error)
         return JSONResponse({"ok": ok, "task_id": task_id})
 
+    async def health_endpoint(request: Request) -> Response:
+        return JSONResponse({"status": "healthy", "service": "harness-bridge"})
+
     return [
+        Route("/health", endpoint=health_endpoint, methods=["GET"]),
         Route("/api/v1/workers/events", endpoint=worker_events_endpoint, methods=["GET"]),
         Route("/api/v1/workers", endpoint=list_workers_endpoint, methods=["GET"]),
         Route("/api/v1/tasks/{task_id}/ack", endpoint=task_ack_endpoint, methods=["POST"]),
