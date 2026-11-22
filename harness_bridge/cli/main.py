@@ -4,7 +4,7 @@ import asyncio
 import platform
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import typer
 from rich.console import Console
@@ -84,33 +84,21 @@ def serve_command(
         raise typer.Exit(code=1) from e
 
 
-@app.command(name="worker")
-def worker_command(
-    server: str = typer.Option(
-        "http://localhost:8000",
-        "--server",
-        "-s",
-        help="Target Harness Bridge server URL (e.g. 'http://localhost:8000').",
-    ),
-    token: Optional[str] = typer.Option(
-        None,
-        "--token",
-        envvar="HARNESS_BRIDGE_TOKEN",
-        help="Authentication bearer token (or set HARNESS_BRIDGE_TOKEN env var).",
-    ),
-    harnesses: Optional[str] = typer.Option(
-        None,
-        "--harness",
-        "-H",
-        help="Comma-separated harness types to advertise (default: auto-detect installed harnesses).",
-    ),
-    worker_id: Optional[str] = typer.Option(
-        None,
-        "--worker-id",
-        help="Custom worker identity string (default: auto-generated from hostname and pid).",
-    ),
+worker_app = typer.Typer(
+    help="Manage native execution workers for Harness Bridge.",
+    invoke_without_command=True,
+)
+service_app = typer.Typer(help="Manage persistent OS background service for worker daemon.")
+worker_app.add_typer(service_app, name="service")
+app.add_typer(worker_app, name="worker")
+
+
+def _run_worker_daemon(
+    server: str,
+    token: Optional[str] = None,
+    harnesses: Optional[str] = None,
+    worker_id: Optional[str] = None,
 ) -> None:
-    """Run a decoupled worker daemon connecting outward to a central Harness Bridge server."""
     from harness_bridge.worker.daemon import WorkerDaemon
 
     harness_list = [h.strip() for h in harnesses.split(",") if h.strip()] if harnesses else None
@@ -136,6 +124,205 @@ def worker_command(
     except KeyboardInterrupt:
         daemon.stop()
         err_console.print("[yellow]Worker daemon stopped by user.[/yellow]")
+
+
+@worker_app.callback(invoke_without_command=True)
+def worker_callback(
+    ctx: typer.Context,
+    server: str = typer.Option(
+        "http://localhost:8000",
+        "--server",
+        "-s",
+        help="Target Harness Bridge server URL (e.g. 'http://localhost:8000').",
+    ),
+    token: Optional[str] = typer.Option(
+        None,
+        "--token",
+        envvar="HARNESS_BRIDGE_TOKEN",
+        help="Authentication bearer token (or set HARNESS_BRIDGE_TOKEN env var).",
+    ),
+    harnesses: Optional[str] = typer.Option(
+        None,
+        "--harness",
+        "-H",
+        help="Comma-separated harness types to advertise (default: auto-detect installed harnesses).",
+    ),
+    worker_id: Optional[str] = typer.Option(
+        None,
+        "--worker-id",
+        help="Custom worker identity string (default: auto-generated from hostname and pid).",
+    ),
+) -> None:
+    """Run a decoupled worker daemon connecting outward to a central Harness Bridge server."""
+    if ctx.invoked_subcommand is None:
+        _run_worker_daemon(server=server, token=token, harnesses=harnesses, worker_id=worker_id)
+
+
+@worker_app.command(name="run")
+def worker_run_command(
+    server: str = typer.Option(
+        "http://localhost:8000",
+        "--server",
+        "-s",
+        help="Target Harness Bridge server URL (e.g. 'http://localhost:8000').",
+    ),
+    token: Optional[str] = typer.Option(
+        None,
+        "--token",
+        envvar="HARNESS_BRIDGE_TOKEN",
+        help="Authentication bearer token (or set HARNESS_BRIDGE_TOKEN env var).",
+    ),
+    harnesses: Optional[str] = typer.Option(
+        None,
+        "--harness",
+        "-H",
+        help="Comma-separated harness types to advertise (default: auto-detect installed harnesses).",
+    ),
+    worker_id: Optional[str] = typer.Option(
+        None,
+        "--worker-id",
+        help="Custom worker identity string (default: auto-generated from hostname and pid).",
+    ),
+) -> None:
+    """Run foreground worker daemon connecting outward to a central Harness Bridge server."""
+    _run_worker_daemon(server=server, token=token, harnesses=harnesses, worker_id=worker_id)
+
+
+def _print_service_status(status: Any, action: str = "Status") -> None:
+    color = "green" if status.active else ("yellow" if status.installed else "red")
+    active_str = (
+        "[bold green]Active (running)[/bold green]"
+        if status.active
+        else "[bold yellow]Inactive (stopped)[/bold yellow]"
+    )
+    installed_str = "[green]Installed[/green]" if status.installed else "[red]Not installed[/red]"
+
+    content = [
+        f"[bold]Manager:[/bold] {status.manager}",
+        f"[bold]Installed:[/bold] {installed_str}",
+        f"[bold]State:[/bold] {active_str}",
+    ]
+    if status.unit_path:
+        content.append(f"[bold]Path:[/bold] {status.unit_path}")
+    if status.details:
+        content.append(f"\n[dim]{status.details}[/dim]")
+
+    console.print(
+        Panel.fit(
+            "\n".join(content),
+            title=f"Worker OS Service ({action})",
+            border_style=color,
+        )
+    )
+
+
+@service_app.command(name="install")
+def service_install_command(
+    server: str = typer.Option(
+        "http://localhost:8000",
+        "--server",
+        "-s",
+        help="Target Harness Bridge server URL (e.g. 'http://localhost:8000').",
+    ),
+    token: Optional[str] = typer.Option(
+        None,
+        "--token",
+        envvar="HARNESS_BRIDGE_TOKEN",
+        help="Authentication bearer token (or set HARNESS_BRIDGE_TOKEN env var).",
+    ),
+    harnesses: Optional[str] = typer.Option(
+        None,
+        "--harness",
+        "-H",
+        help="Comma-separated harness types to advertise (default: auto-detect installed harnesses).",
+    ),
+    no_start: bool = typer.Option(
+        False,
+        "--no-start",
+        help="Install service unit without starting immediately.",
+    ),
+) -> None:
+    """Install native worker daemon as a managed background OS user service (systemd/launchd)."""
+    from harness_bridge.worker.service import install_worker_service
+
+    harness_list = [h.strip() for h in harnesses.split(",") if h.strip()] if harnesses else None
+    status = install_worker_service(
+        server_url=server,
+        token=token,
+        harnesses=harness_list,
+        auto_start=not no_start,
+    )
+    _print_service_status(status, action="Installed")
+
+
+@service_app.command(name="uninstall")
+def service_uninstall_command() -> None:
+    """Uninstall native worker OS user service."""
+    from harness_bridge.worker.service import uninstall_worker_service
+
+    status = uninstall_worker_service()
+    _print_service_status(status, action="Uninstalled")
+
+
+@service_app.command(name="start")
+def service_start_command() -> None:
+    """Start the native worker OS background service."""
+    from harness_bridge.worker.service import start_worker_service
+
+    status = start_worker_service()
+    _print_service_status(status, action="Started")
+
+
+@service_app.command(name="stop")
+def service_stop_command() -> None:
+    """Stop the native worker OS background service."""
+    from harness_bridge.worker.service import stop_worker_service
+
+    status = stop_worker_service()
+    _print_service_status(status, action="Stopped")
+
+
+@service_app.command(name="restart")
+def service_restart_command() -> None:
+    """Restart the native worker OS background service."""
+    from harness_bridge.worker.service import restart_worker_service
+
+    status = restart_worker_service()
+    _print_service_status(status, action="Restarted")
+
+
+@service_app.command(name="status")
+def service_status_command() -> None:
+    """Display status of the native worker OS background service."""
+    from harness_bridge.worker.service import get_worker_service_status
+
+    status = get_worker_service_status()
+    _print_service_status(status, action="Status")
+
+
+@app.command(name="adapter")
+def adapter_command(
+    server: str = typer.Option(
+        "http://localhost:8000",
+        "--server",
+        "-s",
+        help="Target central Harness Bridge broker URL (e.g. 'http://localhost:8000').",
+    ),
+    token: Optional[str] = typer.Option(
+        None,
+        "--token",
+        envvar="HARNESS_BRIDGE_TOKEN",
+        help="Authentication bearer token (or set HARNESS_BRIDGE_TOKEN env var).",
+    ),
+) -> None:
+    """Run local MCP adapter exposing remote broker tools over stdio to local AI agents."""
+    from harness_bridge.adapter.proxy import MCPBrokerProxy
+
+    proxy = MCPBrokerProxy(server_url=server, token=token)
+    try:
+        asyncio.run(proxy.run_stdio_async())
+    except KeyboardInterrupt:
+        err_console.print("[yellow]MCP adapter stopped by user.[/yellow]")
 
 
 @app.command(name="list")
