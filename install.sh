@@ -158,46 +158,33 @@ if [ "$MODE" = "docker" ]; then
         exit 1
     fi
 
-    echo "[1/3] Pulling and tagging image..."
-    if docker pull "$DOCKER_IMAGE" 2>/dev/null; then
+    echo "[1/3] Preparing central broker image..."
+    if [ -f "Dockerfile" ] && [ -f "pyproject.toml" ] && grep -q "harness_bridge" pyproject.toml 2>/dev/null; then
+        echo "  Building $LOCAL_TAG from local repository checkout..."
+        docker build -t "$LOCAL_TAG" .
+        echo "  [✓] Image built: $LOCAL_TAG"
+    elif docker pull "$DOCKER_IMAGE" 2>/dev/null; then
         docker tag "$DOCKER_IMAGE" "$LOCAL_TAG" 2>/dev/null || true
         echo "  [✓] Image ready: $LOCAL_TAG"
     elif docker image inspect "$LOCAL_TAG" &>/dev/null; then
         echo "  [✓] Using existing local image: $LOCAL_TAG"
     else
-        echo "  [!] Could not pull $DOCKER_IMAGE. Checking for local build context..."
-        if [ -f "Dockerfile" ]; then
-            echo "  Building $LOCAL_TAG from local Dockerfile..."
-            docker build -t "$LOCAL_TAG" .
-        else
-            echo "Error: Unable to pull $DOCKER_IMAGE and no local Dockerfile found." >&2
-            exit 1
-        fi
+        echo "Error: Unable to pull $DOCKER_IMAGE and no local Dockerfile found." >&2
+        exit 1
     fi
 
     echo "[2/3] Starting persistent broker container (Zero host mounts)..."
-    # Clean up existing container if stopped or conflicting
-    if docker ps -q -f name=^/harness-bridge$ | grep -q .; then
-        echo "  Container 'harness-bridge' is already running."
-    elif docker ps -aq -f name=^/harness-bridge$ | grep -q .; then
-        echo "  Removing stopped container 'harness-bridge'..."
+    if docker ps -aq -f name=^/harness-bridge$ | grep -q .; then
+        echo "  Recreating container 'harness-bridge' with updated image..."
         docker rm -f harness-bridge &>/dev/null || true
-        docker run -d \
-            --name harness-bridge \
-            --restart unless-stopped \
-            -p "${PORT}:8000" \
-            -v harness-bridge-data:/home/bridge/.harness-bridge \
-            "$LOCAL_TAG" \
-            serve --transport unified --host 0.0.0.0 --port 8000
-    else
-        docker run -d \
-            --name harness-bridge \
-            --restart unless-stopped \
-            -p "${PORT}:8000" \
-            -v harness-bridge-data:/home/bridge/.harness-bridge \
-            "$LOCAL_TAG" \
-            serve --transport unified --host 0.0.0.0 --port 8000
     fi
+    docker run -d \
+        --name harness-bridge \
+        --restart unless-stopped \
+        -p "${PORT}:8000" \
+        -v harness-bridge-data:/home/bridge/.harness-bridge \
+        "$LOCAL_TAG" \
+        serve --transport unified --host 0.0.0.0 --port 8000 --no-embedded-worker
 
     echo "[3/3] Verifying container health and registering harnesses..."
     SSE_URL="http://localhost:${PORT}/sse"
@@ -213,13 +200,15 @@ if [ "$MODE" = "docker" ]; then
     done
 
     if [ "$HEALTHY" = true ]; then
-        echo "  [✓] Daemon healthy and listening at $SSE_URL"
+        echo "  [✓] Broker healthy and listening at $SSE_URL"
     else
-        echo "  [!] Daemon starting up; proceeding with harness registration..."
+        echo "  [!] Broker starting up; proceeding with harness registration..."
     fi
 
-    # Register into Claude Code
+    # Register into Claude Code (clean both local project and user scopes so nothing shadows user SSE)
     if command -v claude &>/dev/null; then
+        claude mcp remove -s local harness-bridge &>/dev/null || true
+        claude mcp remove -s user harness-bridge &>/dev/null || true
         claude mcp remove harness-bridge &>/dev/null || true
         if claude mcp add --transport sse -s user harness-bridge "$SSE_URL" &>/dev/null; then
             echo "  [✓] Claude Code: Registered at $SSE_URL"
@@ -234,18 +223,24 @@ if [ "$MODE" = "docker" ]; then
         fi
     fi
 
-    # Direct fallback JSON update
+    # Ensure ~/.claude.json has no stale project-scoped overrides shadowing user SSE registration
     CLAUDE_JSON="${HOME}/.claude.json"
     if [ -f "$CLAUDE_JSON" ] || [ -d "${HOME}/.claude" ]; then
         if command -v python3 &>/dev/null; then
             python3 -c "
-import json
+import json, os
 p = '$CLAUDE_JSON'
 url = '$SSE_URL'
 try:
     with open(p, 'r') as f: data = json.load(f)
 except Exception: data = {}
 data.setdefault('mcpServers', {})['harness-bridge'] = {'type': 'sse', 'url': url}
+projects = data.get('projects')
+if isinstance(projects, dict):
+    for key in {os.getcwd(), os.path.expanduser('~')}:
+        proj = projects.get(key)
+        if isinstance(proj, dict) and isinstance(proj.get('mcpServers'), dict):
+            proj['mcpServers'].pop('harness-bridge', None)
 with open(p, 'w') as f: json.dump(data, f, indent=2)
 " &>/dev/null || true
         fi

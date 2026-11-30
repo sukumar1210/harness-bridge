@@ -54,12 +54,22 @@ class RelayBus:
             self._task_events[task_id] = asyncio.Event()
         return self._task_events[task_id]
 
+    @staticmethod
+    def _normalize_harness(harness: str) -> str:
+        norm = harness.lower().strip()
+        if norm == "antigravity":
+            return "agy"
+        return norm
+
     def has_active_workers(self, harness: str | None = None) -> bool:
         """Check if any active worker is connected supporting the specified harness."""
         if not harness:
             return bool(self._active_workers)
-        norm = harness.lower().strip()
-        return any(norm in [h.lower() for h in w.harnesses] for w in self._active_workers.values())
+        norm = self._normalize_harness(harness)
+        return any(
+            norm in [self._normalize_harness(h) for h in w.harnesses]
+            for w in self._active_workers.values()
+        )
 
     async def submit_task(self, spec: TaskSpec) -> TaskRecord:
         """Persist a task spec and offer it to an eligible active worker."""
@@ -77,6 +87,7 @@ class RelayBus:
             repo_root=spec.repo_root,
             timeout_seconds=spec.timeout_seconds,
             detach=spec.detach,
+            is_resume=spec.is_resume,
             status="pending",
             created_at=time.time(),
             updated_at=time.time(),
@@ -99,8 +110,10 @@ class RelayBus:
             candidate_worker_id = affinity_worker_id
         elif not affinity_worker_id:
             # First turn: find any active worker supporting target harness
+            target_norm = self._normalize_harness(task.harness)
             for w_id, w_info in self._active_workers.items():
-                if task.harness in w_info.harnesses and w_id in self._worker_queues:
+                worker_harnesses = [self._normalize_harness(h) for h in w_info.harnesses]
+                if target_norm in worker_harnesses and w_id in self._worker_queues:
                     candidate_worker_id = w_id
                     break
 
@@ -114,6 +127,7 @@ class RelayBus:
                 "workspace_mode": task.workspace_mode,
                 "repo_root": task.repo_root,
                 "timeout_seconds": task.timeout_seconds,
+                "is_resume": task.is_resume,
             }
             try:
                 self._worker_queues[candidate_worker_id].put_nowait(payload)

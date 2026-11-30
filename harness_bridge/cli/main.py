@@ -434,6 +434,7 @@ def run_task_command(
         workspace_mode=mode,
         timeout_seconds=timeout,
         repo_root=str(repo_root.resolve()) if repo_root else str(Path.cwd().resolve()),
+        is_resume=session_id is not None,
     )
 
     manager = SessionManager()
@@ -499,7 +500,24 @@ def setup_command(
         False,
         "--docker",
         "-d",
-        help="Register Harness Bridge using the Docker container runtime rather than local host executable.",
+        help="Register Harness Bridge using the central Docker broker SSE endpoint rather than local stdio.",
+    ),
+    server: Optional[str] = typer.Option(
+        None,
+        "--server",
+        "-s",
+        help="Target central Harness Bridge broker URL (e.g. 'http://localhost:8000').",
+    ),
+    port: int = typer.Option(
+        8000,
+        "--port",
+        "-p",
+        help="Broker port when using --docker without --server (default: 8000).",
+    ),
+    adapter: bool = typer.Option(
+        False,
+        "--adapter",
+        help="Register local stdio MCP adapter ('harness-bridge adapter --server <url>') instead of direct SSE.",
     ),
     docker_image: str = typer.Option(
         "harness-bridge:latest",
@@ -510,7 +528,14 @@ def setup_command(
     """One-shot setup: auto-detect all installed agent harnesses and register Harness Bridge as an MCP server."""
     from harness_bridge.core.setup import setup_all_harnesses
 
-    mode_label = f"Docker container ({docker_image})" if docker else "local host executable"
+    if adapter:
+        target = server or f"http://localhost:{port}"
+        mode_label = f"local MCP adapter ({target})"
+    elif docker or server:
+        target = server or f"http://localhost:{port}"
+        mode_label = f"central broker SSE ({target}/sse)"
+    else:
+        mode_label = "local host executable (stdio)"
     console.print(
         f"[bold cyan]Running one-shot setup for installed AI agent harnesses using {mode_label}...[/bold cyan]"
     )
@@ -520,6 +545,9 @@ def setup_command(
             force=force,
             use_docker=docker,
             docker_image=docker_image,
+            port=port,
+            server_url=server,
+            use_adapter=adapter,
         )
     )
 

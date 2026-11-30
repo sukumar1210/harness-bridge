@@ -47,6 +47,7 @@ mcp_app = MCPServer(
 _session_manager = SessionManager()
 _relay_bus = RelayBus()
 _embedded_worker: EmbeddedWorker | None = None
+_broker_only_mode: bool = False
 
 
 def is_harness_installed(harness: str) -> bool:
@@ -190,9 +191,20 @@ def create_worker_routes(relay_bus: RelayBus) -> list[Route]:
     )
 )
 async def bridge_list_harnesses() -> list[dict[str, Any]]:
-    """List all registered agent harnesses, their binary names, and installation status on system PATH."""
+    """List all registered agent harnesses, their binary names, and installation status on system PATH or connected workers."""
     infos = list_all_harness_info()
-    return [info.model_dump() for info in infos]
+    results: list[dict[str, Any]] = []
+    for info in infos:
+        has_worker = _relay_bus.has_active_workers(info.name)
+        data = info.model_dump()
+        if _broker_only_mode:
+            data["installed"] = has_worker
+            data["binary_path"] = "relay-worker" if has_worker else None
+        elif has_worker and not data["installed"]:
+            data["installed"] = True
+            data["binary_path"] = "relay-worker"
+        results.append(data)
+    return results
 
 
 @mcp_app.tool(
@@ -226,6 +238,7 @@ async def bridge_dispatch_task(
         detach: If True, dispatches the task asynchronously in the background and returns the session_id immediately to prevent client timeouts on long turns. Poll or retrieve output via bridge_get_session.
     """
     mode: WorkspaceMode = "worktree" if workspace_mode == "worktree" else "inherit"
+    has_explicit_session = session_id is not None
     resolved_session_id = session_id or str(uuid.uuid4())
     task_id = str(uuid.uuid4())
 
@@ -237,10 +250,26 @@ async def bridge_dispatch_task(
         workspace_mode=mode,
         timeout_seconds=timeout_seconds,
         repo_root=repo_root,
+        is_resume=has_explicit_session,
         detach=detach,
     )
 
     use_relay = _relay_bus.has_active_workers(harness)
+
+    if _broker_only_mode and not use_relay:
+        return TaskResult(
+            session_id=resolved_session_id,
+            task_id=task_id,
+            harness=harness,
+            status="failed",
+            output=(
+                f"No active native worker connected for harness '{harness}'. "
+                "Start one on your execution machine with: "
+                "'harness-bridge worker run --server http://<broker>:8000' or "
+                "'harness-bridge worker service install --server http://<broker>:8000'."
+            ),
+            exit_code=1,
+        ).model_dump()
 
     if detach:
         if use_relay:
@@ -253,9 +282,10 @@ async def bridge_dispatch_task(
                     session_id=resolved_session_id,
                     harness=harness,
                     workspace_mode=mode,
-                    turn_count=1,
+                    turn_count=0,
                     created_at=time.time(),
                     status="running",
+                    driver_metadata={"external_resume": True} if has_explicit_session else {},
                 )
                 _session_manager.sessions[resolved_session_id] = init_session
                 _session_manager._save_session(init_session)
@@ -443,12 +473,15 @@ async def run_server(
         port: Port to bind for network transports (default: 8000).
         enable_embedded_worker: Auto-spawn in-process embedded worker for local harnesses.
     """
-    global _embedded_worker
+    global _embedded_worker, _broker_only_mode
+    _broker_only_mode = not enable_embedded_worker
     await _relay_bus.start()
 
     if enable_embedded_worker:
         _embedded_worker = EmbeddedWorker(_relay_bus, _session_manager)
         await _embedded_worker.start()
+    else:
+        _embedded_worker = None
 
     clean_transport = transport.lower().strip()
     if clean_transport == "stdio":

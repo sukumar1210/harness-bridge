@@ -36,11 +36,11 @@ git config --system --add safe.directory '*' 2>/dev/null || true
 
 # 4. Dispatch CLI command or fall back to native execution
 if [ $# -eq 0 ]; then
-    exec harness-bridge serve --transport unified --host 0.0.0.0 --port 8000
+    exec harness-bridge serve --transport unified --host 0.0.0.0 --port 8000 --no-embedded-worker
 fi
 
 case "$1" in
-    serve|list|version|run|test|setup|reload|update|-*)
+    serve|worker|adapter|list|version|run|test|setup|reload|update|-*)
         exec harness-bridge "$@"
         ;;
     *)

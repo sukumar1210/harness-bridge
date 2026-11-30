@@ -52,26 +52,32 @@ echo "           Harness Bridge Setup & Re-Registration           "
 echo "============================================================"
 
 if [ "$USE_DOCKER" = true ]; then
-    echo "Configuring harnesses for Docker runtime (${SSE_URL})..."
-    
-    # Claude Code
-    if command -v claude &>/dev/null; then
-        claude mcp remove harness-bridge &>/dev/null || true
-        if claude mcp add --transport sse -s user harness-bridge "$SSE_URL" &>/dev/null; then
-            echo "  [✓] Claude Code: Successfully registered at $SSE_URL"
+    echo "Configuring harnesses for Docker broker runtime (${SSE_URL})..."
+    HB_BIN=$(command -v harness-bridge || echo "${HOME}/.local/bin/harness-bridge")
+    if [ -x "$HB_BIN" ]; then
+        "$HB_BIN" setup --docker --port "${PORT}" --force
+    else
+        # Claude Code
+        if command -v claude &>/dev/null; then
+            claude mcp remove -s local harness-bridge &>/dev/null || true
+            claude mcp remove -s user harness-bridge &>/dev/null || true
+            claude mcp remove harness-bridge &>/dev/null || true
+            if claude mcp add --transport sse -s user harness-bridge "$SSE_URL" &>/dev/null; then
+                echo "  [✓] Claude Code: Successfully registered at $SSE_URL"
+            fi
         fi
-    fi
 
-    # Antigravity CLI
-    if command -v agy &>/dev/null; then
-        agy mcp remove harness-bridge &>/dev/null || true
-        if agy mcp add harness-bridge "$SSE_URL" &>/dev/null; then
-            echo "  [✓] Antigravity CLI: Successfully registered at $SSE_URL"
+        # Antigravity CLI
+        if command -v agy &>/dev/null; then
+            agy mcp remove harness-bridge &>/dev/null || true
+            if agy mcp add harness-bridge "$SSE_URL" &>/dev/null; then
+                echo "  [✓] Antigravity CLI: Successfully registered at $SSE_URL"
+            fi
         fi
     fi
 
     echo ""
-    echo "Setup complete (Docker SSE endpoint: ${SSE_URL})."
+    echo "Setup complete (Docker Broker SSE endpoint: ${SSE_URL})."
     exit 0
 fi
 

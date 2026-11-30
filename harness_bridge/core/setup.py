@@ -20,8 +20,44 @@ class HarnessSetupResult:
     message: str
 
 
-def check_claude_configured_fast(for_docker: bool = False, port: int = 8000) -> bool:
+def _resolve_broker_base_url(server_url: str | None = None, port: int = 8000) -> str:
+    """Resolve base HTTP URL for the central Harness Bridge broker."""
+    if server_url:
+        return server_url.rstrip("/")
+    return f"http://localhost:{port}"
+
+
+def _cleanup_claude_project_overrides(claude_cfg_file: Path) -> None:
+    """Remove project-scoped harness-bridge entries for cwd/home that shadow user scope."""
+    if not claude_cfg_file.exists():
+        return
+    try:
+        cfg_data = json.loads(claude_cfg_file.read_text(encoding="utf-8"))
+        projects = cfg_data.get("projects")
+        if not isinstance(projects, dict):
+            return
+        targets = {str(Path.cwd().resolve()), str(Path.home().resolve())}
+        changed = False
+        for proj_path in targets:
+            proj_cfg = projects.get(proj_path)
+            if isinstance(proj_cfg, dict) and isinstance(proj_cfg.get("mcpServers"), dict):
+                if "harness-bridge" in proj_cfg["mcpServers"]:
+                    proj_cfg["mcpServers"].pop("harness-bridge", None)
+                    changed = True
+        if changed:
+            claude_cfg_file.write_text(json.dumps(cfg_data, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def check_claude_configured_fast(
+    for_docker: bool = False,
+    port: int = 8000,
+    server_url: str | None = None,
+    use_adapter: bool = False,
+) -> bool:
     """Fast check whether harness-bridge is registered in Claude Code configuration."""
+    base_url = _resolve_broker_base_url(server_url=server_url, port=port)
     for claude_path in [
         Path.cwd() / ".mcp.json",
         Path.home() / ".claude.json",
@@ -32,17 +68,26 @@ def check_claude_configured_fast(for_docker: bool = False, port: int = 8000) -> 
                 mcp_servers = data.get("mcpServers", {})
                 cfg = mcp_servers.get("harness-bridge")
                 if cfg:
-                    if for_docker:
+                    if use_adapter:
+                        args = cfg.get("args", []) if isinstance(cfg, dict) else []
+                        return "adapter" in args
+                    if for_docker or server_url:
                         url = cfg.get("url", "") if isinstance(cfg, dict) else ""
-                        return f":{port}/sse" in url or cfg.get("type") == "sse"
+                        return f"{base_url}/sse" == url or f":{port}/sse" in url
                     return True
             except Exception:
                 pass
     return False
 
 
-def check_agy_configured_fast(for_docker: bool = False, port: int = 8000) -> bool:
+def check_agy_configured_fast(
+    for_docker: bool = False,
+    port: int = 8000,
+    server_url: str | None = None,
+    use_adapter: bool = False,
+) -> bool:
     """Fast check whether harness-bridge is registered in Antigravity mcp_config.json."""
+    base_url = _resolve_broker_base_url(server_url=server_url, port=port)
     for config_path in [
         Path.home() / ".gemini" / "config" / "mcp_config.json",
         Path.home() / ".gemini" / "antigravity-cli" / "mcp_config.json",
@@ -54,9 +99,12 @@ def check_agy_configured_fast(for_docker: bool = False, port: int = 8000) -> boo
                 mcp_servers = data.get("mcpServers", {})
                 cfg = mcp_servers.get("harness-bridge")
                 if cfg:
-                    if for_docker:
+                    if use_adapter:
+                        args = cfg.get("args", []) if isinstance(cfg, dict) else []
+                        return "adapter" in args
+                    if for_docker or server_url:
                         url = cfg.get("url", "") if isinstance(cfg, dict) else ""
-                        return f":{port}/sse" in url
+                        return f"{base_url}/sse" == url or f":{port}/sse" in url
                     return True
             except Exception:
                 pass
@@ -69,6 +117,8 @@ async def setup_claude(
     use_docker: bool = False,
     docker_image: str = "harness-bridge:latest",
     port: int = 8000,
+    server_url: str | None = None,
+    use_adapter: bool = False,
 ) -> HarnessSetupResult:
     """Configure Harness Bridge MCP server in Claude Code."""
     binary = shutil.which("claude")
@@ -80,20 +130,46 @@ async def setup_claude(
             message="Claude Code binary ('claude') not found on PATH.",
         )
 
-    if not force and check_claude_configured_fast(for_docker=use_docker, port=port):
+    is_remote = use_docker or bool(server_url) or use_adapter
+    mode_desc = "adapter" if use_adapter else ("docker/sse" if is_remote else "local")
+    if not force and check_claude_configured_fast(
+        for_docker=use_docker, port=port, server_url=server_url, use_adapter=use_adapter
+    ):
         return HarnessSetupResult(
             harness="claude",
             binary="claude",
             status="already_configured",
-            message=f"Harness Bridge is already registered in Claude Code configuration ({'docker' if use_docker else 'local'}).",
+            message=f"Harness Bridge is already registered in Claude Code configuration ({mode_desc}).",
         )
 
-    # Remove existing registration before adding new one
+    # Remove existing registrations across both local project and user scopes
+    await run_command_safe(
+        ["claude", "mcp", "remove", "-s", "local", "harness-bridge"], timeout=10.0
+    )
+    await run_command_safe(
+        ["claude", "mcp", "remove", "-s", "user", "harness-bridge"], timeout=10.0
+    )
     await run_command_safe(["claude", "mcp", "remove", "harness-bridge"], timeout=10.0)
 
+    base_url = _resolve_broker_base_url(server_url=server_url, port=port)
+    sse_url = f"{base_url}/sse"
+
     # Register via claude mcp add
-    if use_docker:
-        sse_url = f"http://localhost:{port}/sse"
+    if use_adapter:
+        cmd = [
+            "claude",
+            "mcp",
+            "add",
+            "-s",
+            "user",
+            "harness-bridge",
+            "--",
+            executable,
+            "adapter",
+            "--server",
+            base_url,
+        ]
+    elif is_remote:
         cmd = [
             "claude",
             "mcp",
@@ -108,16 +184,17 @@ async def setup_claude(
     else:
         cmd = ["claude", "mcp", "add", "-s", "user", "harness-bridge", "--", executable, "serve"]
     code, stdout, stderr = await run_command_safe(cmd, timeout=15.0)
+    claude_cfg_file = Path.home() / ".claude.json"
     if code == 0:
+        _cleanup_claude_project_overrides(claude_cfg_file)
         return HarnessSetupResult(
             harness="claude",
             binary="claude",
             status="configured",
-            message=f"Successfully registered Harness Bridge MCP server in Claude Code ({'docker' if use_docker else 'local'}).",
+            message=f"Successfully registered Harness Bridge MCP server in Claude Code ({mode_desc}).",
         )
 
     # Fallback: direct write to ~/.claude.json if CLI fails or behaves non-interactively
-    claude_cfg_file = Path.home() / ".claude.json"
     try:
         claude_cfg_file.parent.mkdir(parents=True, exist_ok=True)
         cfg_data = (
@@ -127,10 +204,17 @@ async def setup_claude(
         )
         if "mcpServers" not in cfg_data:
             cfg_data["mcpServers"] = {}
-        if use_docker:
+        if use_adapter:
+            cfg_data["mcpServers"]["harness-bridge"] = {
+                "type": "stdio",
+                "command": executable,
+                "args": ["adapter", "--server", base_url],
+                "env": {},
+            }
+        elif is_remote:
             cfg_data["mcpServers"]["harness-bridge"] = {
                 "type": "sse",
-                "url": f"http://localhost:{port}/sse",
+                "url": sse_url,
             }
         else:
             cfg_data["mcpServers"]["harness-bridge"] = {
@@ -140,11 +224,12 @@ async def setup_claude(
                 "env": {},
             }
         claude_cfg_file.write_text(json.dumps(cfg_data, indent=2), encoding="utf-8")
+        _cleanup_claude_project_overrides(claude_cfg_file)
         return HarnessSetupResult(
             harness="claude",
             binary="claude",
             status="configured",
-            message=f"Successfully registered Harness Bridge MCP server in Claude Code configuration ({'docker' if use_docker else 'local'}).",
+            message=f"Successfully registered Harness Bridge MCP server in Claude Code configuration ({mode_desc}).",
         )
     except Exception:
         pass
@@ -163,6 +248,8 @@ async def setup_agy(
     use_docker: bool = False,
     docker_image: str = "harness-bridge:latest",
     port: int = 8000,
+    server_url: str | None = None,
+    use_adapter: bool = False,
 ) -> HarnessSetupResult:
     """Configure Harness Bridge MCP server in Antigravity CLI."""
     binary = shutil.which("agy")
@@ -174,20 +261,28 @@ async def setup_agy(
             message="Antigravity CLI binary ('agy') not found on PATH.",
         )
 
-    if not force and check_agy_configured_fast(for_docker=use_docker, port=port):
+    is_remote = use_docker or bool(server_url) or use_adapter
+    mode_desc = "adapter" if use_adapter else ("docker/sse" if is_remote else "local")
+    if not force and check_agy_configured_fast(
+        for_docker=use_docker, port=port, server_url=server_url, use_adapter=use_adapter
+    ):
         return HarnessSetupResult(
             harness="agy",
             binary="agy",
             status="already_configured",
-            message=f"Harness Bridge is already registered in Antigravity configuration ({'docker' if use_docker else 'local'}).",
+            message=f"Harness Bridge is already registered in Antigravity configuration ({mode_desc}).",
         )
 
     # Remove existing registration before adding new one
     await run_command_safe(["agy", "mcp", "remove", "harness-bridge"], timeout=10.0)
 
+    base_url = _resolve_broker_base_url(server_url=server_url, port=port)
+    sse_url = f"{base_url}/sse"
+
     # Register via agy mcp add
-    if use_docker:
-        sse_url = f"http://localhost:{port}/sse"
+    if use_adapter:
+        cmd = ["agy", "mcp", "add", "harness-bridge", executable, "adapter", "--server", base_url]
+    elif is_remote:
         cmd = ["agy", "mcp", "add", "harness-bridge", sse_url]
     else:
         cmd = ["agy", "mcp", "add", "harness-bridge", executable, "serve"]
@@ -197,7 +292,7 @@ async def setup_agy(
             harness="agy",
             binary="agy",
             status="configured",
-            message=f"Successfully registered Harness Bridge MCP server in Antigravity CLI ({'docker' if use_docker else 'local'}).",
+            message=f"Successfully registered Harness Bridge MCP server in Antigravity CLI ({mode_desc}).",
         )
 
     # Fallback: direct write to ~/.gemini/config/mcp_config.json if CLI fails
@@ -209,9 +304,14 @@ async def setup_agy(
         )
         if "mcpServers" not in cfg_data:
             cfg_data["mcpServers"] = {}
-        if use_docker:
+        if use_adapter:
             cfg_data["mcpServers"]["harness-bridge"] = {
-                "url": f"http://localhost:{port}/sse",
+                "command": executable,
+                "args": ["adapter", "--server", base_url],
+            }
+        elif is_remote:
+            cfg_data["mcpServers"]["harness-bridge"] = {
+                "url": sse_url,
             }
         else:
             cfg_data["mcpServers"]["harness-bridge"] = {
@@ -223,7 +323,7 @@ async def setup_agy(
             harness="agy",
             binary="agy",
             status="configured",
-            message=f"Successfully registered Harness Bridge MCP server in Antigravity CLI configuration ({'docker' if use_docker else 'local'}).",
+            message=f"Successfully registered Harness Bridge MCP server in Antigravity CLI configuration ({mode_desc}).",
         )
     except Exception:
         pass
@@ -242,6 +342,8 @@ async def setup_all_harnesses(
     use_docker: bool = False,
     docker_image: str = "harness-bridge:latest",
     port: int = 8000,
+    server_url: str | None = None,
+    use_adapter: bool = False,
 ) -> list[HarnessSetupResult]:
     """Auto-detect all installed harnesses and register Harness Bridge MCP server in each."""
     target_exec = executable or shutil.which("harness-bridge") or "harness-bridge"
@@ -258,6 +360,8 @@ async def setup_all_harnesses(
             use_docker=use_docker,
             docker_image=docker_image,
             port=port,
+            server_url=server_url,
+            use_adapter=use_adapter,
         )
         results.append(claude_res)
 
@@ -268,6 +372,8 @@ async def setup_all_harnesses(
             use_docker=use_docker,
             docker_image=docker_image,
             port=port,
+            server_url=server_url,
+            use_adapter=use_adapter,
         )
         results.append(agy_res)
 

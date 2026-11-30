@@ -205,6 +205,7 @@ class WorkerDaemon:
                 workspace_mode=task_data.get("workspace_mode", "inherit"),
                 timeout_seconds=task_data.get("timeout_seconds", 300),
                 repo_root=task_data.get("repo_root"),
+                is_resume=bool(task_data.get("is_resume", False)),
             )
 
             try:

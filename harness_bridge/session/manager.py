@@ -134,13 +134,36 @@ class SessionManager:
             # Update or restore session tracking info
             session = self.get_session(session_id)
             if session:
-                task.is_resume = True
-                session.turn_count += 1
-                session.status = "running"
-                if session.harness_session_id and not task.harness_session_id:
-                    task.harness_session_id = session.harness_session_id
+                if (
+                    session.turn_count == 0
+                    and session.last_turn_result is None
+                    and not session.harness_session_id
+                ):
+                    # Pre-registered session (e.g., detach=True) executing Turn 1 for the first time
+                    session.turn_count = 1
+                    session.status = "running"
+                    session.worktree_path = (
+                        str(active_cwd) if task.workspace_mode == "worktree" else None
+                    )
+                else:
+                    session.turn_count += 1
+                    session.status = "running"
+                    native_id = (
+                        session.harness_session_id
+                        or session.driver_metadata.get("agy_conversation_id")
+                        or session.driver_metadata.get("claude_session_id")
+                    )
+                    if native_id:
+                        task.is_resume = True
+                        if not task.harness_session_id:
+                            task.harness_session_id = str(native_id)
+                    elif session.driver_metadata.get("external_resume"):
+                        task.is_resume = True
+                    else:
+                        # Prior turn(s) never produced a native conversation ID; start fresh
+                        task.is_resume = False
             else:
-                task.is_resume = original_session_id is not None
+                # New session in this SessionManager: preserve caller's explicit is_resume flag
                 session = SessionInfo(
                     session_id=session_id,
                     harness=task.harness,
@@ -150,6 +173,7 @@ class SessionManager:
                     created_at=time.time(),
                     harness_session_id=task.harness_session_id,
                     status="running",
+                    driver_metadata={"external_resume": True} if task.is_resume else {},
                 )
                 self.sessions[session_id] = session
 

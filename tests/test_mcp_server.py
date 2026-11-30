@@ -126,3 +126,27 @@ async def test_run_server_transports():
 
     with pytest.raises(ValueError, match="Unsupported MCP transport"):
         await run_server(transport="unknown_transport")
+
+
+@pytest.mark.asyncio
+async def test_broker_only_mode_requires_active_worker():
+    """Verify broker-only mode (--no-embedded-worker) reflects connected relay workers and fails clearly if none."""
+    import harness_bridge.server.mcp_server as srv
+
+    orig_mode = srv._broker_only_mode
+    srv._broker_only_mode = True
+    try:
+        with patch.object(
+            srv._relay_bus, "has_active_workers", side_effect=lambda h=None: h == "agy"
+        ):
+            harnesses = await bridge_list_harnesses()
+            h_map = {item["name"]: item for item in harnesses}
+            assert h_map["agy"]["installed"] is True
+            assert h_map["agy"]["binary_path"] == "relay-worker"
+            assert h_map["claude"]["installed"] is False
+
+            res = await bridge_dispatch_task("claude", "run task")
+            assert res["status"] == "failed"
+            assert "No active native worker connected" in res["output"]
+    finally:
+        srv._broker_only_mode = orig_mode

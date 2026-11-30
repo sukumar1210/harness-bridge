@@ -41,8 +41,18 @@ def parse_semver(v: str) -> tuple[int, ...]:
     return tuple(parts) if parts else (0, 0, 0)
 
 
+def _is_container_pid(pid: int) -> bool:
+    """Return True if the given host PID belongs to a containerized cgroup."""
+    cgroup_file = Path(f"/proc/{pid}/cgroup")
+    try:
+        content = cgroup_file.read_text(encoding="utf-8", errors="ignore")
+        return any(tok in content for tok in ("/docker/", "docker-", "/containerd/", "/kubepods/"))
+    except Exception:
+        return False
+
+
 def find_running_serve_pids() -> list[int]:
-    """Find all running harness-bridge serve process IDs excluding the current process."""
+    """Find all running host harness-bridge serve process IDs excluding the current process."""
     current_pid = os.getpid()
     serve_pids: list[int] = []
 
@@ -63,7 +73,8 @@ def find_running_serve_pids() -> list[int]:
                     .decode("utf-8", errors="replace")
                 )
                 if "harness-bridge" in cmdline and "serve" in cmdline:
-                    serve_pids.append(pid)
+                    if not _is_container_pid(pid):
+                        serve_pids.append(pid)
             except (PermissionError, FileNotFoundError, ProcessLookupError):
                 continue
         return serve_pids
@@ -92,12 +103,19 @@ def find_running_serve_pids() -> list[int]:
 
 
 def restart_running_servers() -> int:
-    """Gracefully terminate running background serve instances so MCP clients automatically reconnect."""
+    """Gracefully terminate running background serve instances without killing parent agent process groups."""
+    import signal
+
     pids = find_running_serve_pids()
     restarted = 0
     for pid in pids:
         try:
-            terminate_pid_group(pid, timeout=1.5)
+            if sys.platform == "win32":
+                terminate_pid_group(pid, timeout=1.5)
+            else:
+                # Signal ONLY the serve PID itself; stdio MCP children share their parent
+                # CLI/IDE process group (PGID), so killpg would terminate agy/claude itself.
+                os.kill(pid, signal.SIGTERM)
             restarted += 1
         except Exception:
             pass

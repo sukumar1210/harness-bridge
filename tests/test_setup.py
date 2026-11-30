@@ -93,3 +93,15 @@ async def test_setup_agy_mocked():
                 call_args = mock_run.call_args[0][0]
                 assert "agy" in call_args
                 assert "http://localhost:8000/sse" in call_args
+
+        # Test Adapter mode with custom broker server URL
+        with patch("harness_bridge.core.setup.check_agy_configured_fast", return_value=False):
+            with patch(
+                "harness_bridge.core.setup.run_command_safe", new_callable=AsyncMock
+            ) as mock_run:
+                mock_run.return_value = (0, "Added adapter server", "")
+                res = await setup_agy(server_url="https://bridge.example.com", use_adapter=True)
+                assert res.status == "configured"
+                call_args = mock_run.call_args[0][0]
+                assert "adapter" in call_args
+                assert "https://bridge.example.com" in call_args

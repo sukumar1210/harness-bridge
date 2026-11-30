@@ -90,6 +90,7 @@ class TaskRecord(BaseModel):
     repo_root: str | None = None
     timeout_seconds: int = 300
     detach: bool = False
+    is_resume: bool = False
     status: TaskQueueStatus = "pending"
     worker_id: str | None = None
     lease_expires_at: float | None = None

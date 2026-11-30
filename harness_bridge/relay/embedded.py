@@ -106,6 +106,7 @@ class EmbeddedWorker:
             workspace_mode=event.get("workspace_mode", "inherit"),
             timeout_seconds=event.get("timeout_seconds", 300),
             repo_root=event.get("repo_root"),
+            is_resume=bool(event.get("is_resume", False)),
         )
 
         # 2. Heartbeat task in background while executing

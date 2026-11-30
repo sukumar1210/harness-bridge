@@ -23,12 +23,23 @@ def test_parse_semver():
 
 
 def test_find_and_restart_running_servers(tmp_path: Path):
-    """Verify process identification and restart logic."""
+    """Verify process identification and restart logic only signals serve PIDs (never parent PGID)."""
+    import signal
+    import sys
+
     with patch("harness_bridge.core.updater.find_running_serve_pids", return_value=[99991, 99992]):
-        with patch("harness_bridge.core.updater.terminate_pid_group") as mock_term:
-            restarted = restart_running_servers()
-            assert restarted == 2
-            assert mock_term.call_count == 2
+        if sys.platform == "win32":
+            with patch("harness_bridge.core.updater.terminate_pid_group") as mock_term:
+                restarted = restart_running_servers()
+                assert restarted == 2
+                assert mock_term.call_count == 2
+        else:
+            with patch("os.kill") as mock_kill:
+                restarted = restart_running_servers()
+                assert restarted == 2
+                assert mock_kill.call_count == 2
+                mock_kill.assert_any_call(99991, signal.SIGTERM)
+                mock_kill.assert_any_call(99992, signal.SIGTERM)
 
 
 @pytest.mark.asyncio
@@ -63,8 +74,9 @@ async def test_perform_update_already_up_to_date():
         "harness_bridge.core.updater.check_for_updates",
         return_value=(False, "0.1.0", "0.1.0", None),
     ):
-        success = await perform_update()
-        assert success is True
+        with patch("harness_bridge.core.updater.restart_running_servers", return_value=0):
+            success = await perform_update()
+            assert success is True
 
 
 @pytest.mark.asyncio

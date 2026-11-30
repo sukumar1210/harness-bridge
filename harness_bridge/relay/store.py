@@ -70,6 +70,7 @@ class RelayStore:
                     repo_root TEXT,
                     timeout_seconds INTEGER NOT NULL DEFAULT 300,
                     detach INTEGER NOT NULL DEFAULT 0,
+                    is_resume INTEGER NOT NULL DEFAULT 0,
                     status TEXT NOT NULL DEFAULT 'pending',
                     worker_id TEXT,
                     lease_expires_at REAL,
@@ -100,6 +101,9 @@ class RelayStore:
                 );
                 """
             )
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+            if "is_resume" not in cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN is_resume INTEGER NOT NULL DEFAULT 0;")
 
     def save_task(self, task: TaskRecord) -> None:
         """Insert or update a task record."""
@@ -110,9 +114,9 @@ class RelayStore:
                 """
                 INSERT INTO tasks (
                     task_id, session_id, harness, prompt, workspace_mode,
-                    repo_root, timeout_seconds, detach, status, worker_id,
+                    repo_root, timeout_seconds, detach, is_resume, status, worker_id,
                     lease_expires_at, created_at, updated_at, result_json, error
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(task_id) DO UPDATE SET
                     status = excluded.status,
                     worker_id = excluded.worker_id,
@@ -130,6 +134,7 @@ class RelayStore:
                     task.repo_root,
                     task.timeout_seconds,
                     1 if task.detach else 0,
+                    1 if task.is_resume else 0,
                     task.status,
                     task.worker_id,
                     task.lease_expires_at,
@@ -379,6 +384,7 @@ class RelayStore:
             repo_root=row["repo_root"],
             timeout_seconds=row["timeout_seconds"],
             detach=bool(row["detach"]),
+            is_resume=bool(row["is_resume"]) if "is_resume" in row.keys() else False,
             status=row["status"],
             worker_id=row["worker_id"],
             lease_expires_at=row["lease_expires_at"],
